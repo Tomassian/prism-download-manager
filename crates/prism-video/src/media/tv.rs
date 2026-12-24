@@ -250,8 +250,9 @@ fn picture_filters(info: &MediaInfo, opt: &TvOptions, tools: TvTools) -> Vec<Str
     }];
     if is_hdr(info) && tools.tonemap {
         let t = info.transfer.as_deref().unwrap_or("smpte2084");
+        // Every value is said: a file that names only some of them fails otherwise.
         f.push(format!(
-            "zscale=tin={t}:min=bt2020nc:pin=bt2020:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
+            "zscale=tin={t}:min=bt2020nc:pin=bt2020:t=linear:p=bt2020:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
         ));
     }
     f

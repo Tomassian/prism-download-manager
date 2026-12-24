@@ -129,6 +129,11 @@ async fn hdr_becomes_normal() {
     let r = run(&svc, &f, &options(), "hdr.mp4").await.unwrap();
     assert_eq!(r.pix_fmt.as_deref(), Some("yuv420p"));
     assert_ne!(r.transfer.as_deref(), Some("smpte2084"));
+    // A file that says it's HDR but not with which colours.
+    let partly = [TEN_BIT, &["-color_trc", "smpte2084"]].concat();
+    let f = film(&exe, work.path(), "partly.mkv", "1280x720", &partly, "eng");
+    let r = run(&svc, &f, &options(), "partly.mp4").await.unwrap();
+    assert_eq!(r.pix_fmt.as_deref(), Some("yuv420p"));
 }
 
 #[tokio::test]

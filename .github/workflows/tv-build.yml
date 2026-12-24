@@ -74,6 +74,28 @@ jobs:
         run: |
           gh release view tv-logs > /dev/null 2>&1 || gh release create tv-logs --prerelease --title "Build logs" --notes "Logs of the TV build" || true
           gh release upload tv-logs windows.log --clobber
+      - name: Try the real app
+        run: |
+          set -o pipefail
+          {
+            command -v ffmpeg || choco install ffmpeg -y --no-progress | tail -3
+            export PATH="$PATH:/c/ProgramData/chocolatey/bin"
+            mkdir -p check/films check/shots
+            powershell -NoProfile -Command "Expand-Archive (Get-Item packaging/out/Prism-*-portable.zip) check/app"
+            printf '1\n00:00:00,500 --> 00:00:04,500\nПривет, телевизор\n' > check/s.srt
+            for n in 1 2; do
+              ffmpeg -hide_banner -loglevel error -nostdin -y -f lavfi -i testsrc2=size=1920x800:rate=24:duration=5 \
+                -f lavfi -i sine=frequency=300:duration=5 -f lavfi -i sine=frequency=600:duration=5 -i check/s.srt \
+                -map 0:v -map 1:a -map 2:a -map 3:s -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a ac3 -ac 6 -c:s srt \
+                -metadata:s:a:0 language=eng -metadata:s:a:1 language=rus -metadata:s:a:1 title="Дубляж" -metadata:s:s:0 language=rus \
+                "check/films/Серия $n.mkv"
+            done
+            node scripts/tv-check.mjs "$(cygpath -w "$(find check/app -name prism.exe)")" "$(cygpath -wa check/data)" check/shots \
+              "$(cygpath -wa 'check/films/Серия 1.mkv')" "$(cygpath -wa 'check/films/Серия 2.mkv')"
+            ls -l "$(cygpath "$(powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')")")/Для телевизора"
+          } 2>&1 | tee check.log
+      - if: always()
+        run: gh release upload tv-logs check.log check/shots/*.png --clobber || gh release upload tv-logs check.log --clobber || true
       - name: Release
         run: |
           cd packaging/out
