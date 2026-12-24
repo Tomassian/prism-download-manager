@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { NumberField, Segmented } from "../components/Controls";
+import { NumberField, Segmented, Select } from "../components/Controls";
 import { ProgressBar } from "../components/Visuals";
 import { WindowFrame } from "../components/WindowFrame";
 import { Icon } from "../design/icons";
@@ -15,6 +15,7 @@ import {
   TARGET_NAMES,
   baseName,
   beforeAfter,
+  defaultTrack,
   describe,
   kindIcon,
   kindTint,
@@ -24,6 +25,9 @@ import {
   presetLabel,
   problemText,
   targetHint,
+  trackChoice,
+  trackName,
+  tvEncodes,
   type MediaFile,
   type MediaJob,
   type MediaRequest,
@@ -33,17 +37,33 @@ import {
   type ShrinkPlan,
   type ToolsRequest,
   type ToolsTab,
+  type TvFormat,
+  type TvOptions,
+  type TvSound,
+  type TvSubtitles,
 } from "../lib/media";
 import { attempt } from "../lib/ui";
 import { win } from "../lib/win";
 import { showInFolderLabel } from "../lib/platform";
 
-type Choice = MediaTarget | "zip";
+type Choice = MediaTarget | "tv" | "zip";
+
+/** The TV settings, kept for the next time. */
+interface TvPrefs {
+  format: TvFormat;
+  maxHeight: number;
+  sound: TvSound;
+  subtitles: TvSubtitles;
+  dest: "desktop" | "beside" | "folder";
+  folder: string;
+}
+
+const TV_DEFAULTS: TvPrefs = { format: "mp4", maxHeight: 1080, sound: "mono", subtitles: "none", dest: "desktop", folder: "" };
 
 const KEY = "prism.tools";
 
 /** The size and quality picked last time (this window only; a convenience, not a setting). */
-function remembered(): { preset?: PresetId; customMb?: number; quality?: Quality } {
+function remembered(): { preset?: PresetId; customMb?: number; quality?: Quality; tv?: Partial<TvPrefs> } {
   try {
     return JSON.parse(localStorage.getItem(KEY) ?? "{}");
   } catch {
@@ -96,6 +116,10 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
   const [quality, setQuality] = useState<Quality>(saved.quality ?? "standard");
   const [preset, setPreset] = useState<PresetId>(request.preset ?? saved.preset ?? "discord");
   const [customMb, setCustomMb] = useState(saved.customMb ?? 10);
+  const [tv, setTvPrefs] = useState<TvPrefs>({ ...TV_DEFAULTS, ...saved.tv });
+  // Which tracks: counted in the first video; null = the Russian one, else the first.
+  const [audioPick, setAudioPick] = useState<number | null>(null);
+  const [subPick, setSubPick] = useState<number | null>(null);
   const [plans, setPlans] = useState<Record<string, ShrinkPlan>>({});
   const [jobs, setJobs] = useState<MediaJob[]>([]);
   const [over, setOver] = useState(false);
@@ -194,7 +218,8 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
   const usable = files.filter((f) => !f.problem);
   const kinds = new Set(usable.map((f) => f.kind));
   const targets: MediaTarget[] = usable.length ? usable[0].targets.filter((x) => usable.every((f) => f.targets.includes(x))) : [];
-  const choices: Choice[] = [...targets, ...(files.length > 1 || (files.length === 1 && !targets.length && !reading.length) ? (["zip"] as const) : [])];
+  const videos = usable.length > 0 && usable.every((f) => f.kind === "video" && f.ext !== "gif");
+  const choices: Choice[] = [...targets, ...(videos ? (["tv"] as const) : []), ...(files.length > 1 || (files.length === 1 && !targets.length && !reading.length) ? (["zip"] as const) : [])];
   const fromKind = kinds.size === 1 ? [...kinds][0] : "other";
   const gifTooLong = usable.some((f) => (f.duration ?? 0) > GIF_MAX_SECONDS);
 
@@ -203,6 +228,44 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
     setChoice(choices.find((c) => !(c === "gif" && gifTooLong)) ?? null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [choices.join(","), gifTooLong]);
+
+  // ---- for the TV ---------------------------------------------------------------------------
+  const setTv = (patch: Partial<TvPrefs>) => {
+    const next = { ...tv, ...patch };
+    setTvPrefs(next);
+    remember({ tv: next });
+  };
+  const sample = videos ? usable[0] : undefined;
+  useEffect(() => {
+    setAudioPick(null);
+    setSubPick(null);
+  }, [sample?.path]);
+  const audioTracks = sample?.audioTracks ?? [];
+  const subTracks = sample?.subtitleTracks ?? [];
+  const audioAt = audioPick ?? defaultTrack(audioTracks);
+  const subAt = subPick ?? defaultTrack(subTracks);
+  const anySubs = usable.some((f) => (f.subtitleTracks ?? []).length > 0);
+  // Only text can go into a file of its own.
+  const textSubs = subTracks.length === 0 || !subTracks[subAt]?.picture;
+  const tvSubs: TvSubtitles = !anySubs ? "none" : tv.subtitles === "file" && !textSubs ? "burn" : tv.subtitles;
+  const tvLook = { format: tv.format, maxHeight: tv.maxHeight || null, subtitles: tvSubs };
+  const encodes = usable.filter((f) => tvEncodes(f, tvLook)).length;
+  const bigPicture = !tv.maxHeight && usable.some((f) => (f.width ?? 0) > 1920 || (f.height ?? 0) > 1080);
+  const tvOptions = (): TvOptions => ({
+    ...tvLook,
+    audio: trackChoice(audioTracks, audioAt),
+    sound: tv.sound,
+    subtitle: trackChoice(subTracks, subAt),
+    quality,
+    dest: tv.dest === "beside" ? { type: "beside" } : tv.dest === "folder" && tv.folder ? { type: "folder", path: tv.folder } : { type: "desktop", folder: t("For the TV") },
+    label: t("TV"),
+  });
+  const pickFolder = async () => {
+    if (!inTauri) return;
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const dir = await open({ directory: true, multiple: false });
+    if (typeof dir === "string") setTv({ dest: "folder", folder: dir });
+  };
 
   // ---- make smaller ---------------------------------------------------------------------------
   const targetBytes = Math.round((preset === "custom" ? customMb : (PRESETS.find((p) => p.id === preset)?.mb ?? 20)) * MB);
@@ -227,6 +290,8 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
         ? { op: "shrink", paths: shrinkable.map((f) => f.path), targetBytes, label: presetFileLabel(preset) }
         : choice === "zip"
           ? { op: "zip", paths: files.map((f) => f.path) }
+          : choice === "tv"
+            ? { op: "tv", paths: usable.map((f) => f.path), options: tvOptions() }
           : choice
             ? { op: "convert", paths: usable.map((f) => f.path), target: choice, quality }
             : null;
@@ -235,7 +300,7 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
   };
 
   const startLabel =
-    tab === "shrink" ? t("Make smaller") : choice === "zip" ? t("Pack into ZIP") : choice ? t("Convert to {format}", { format: TARGET_NAMES[choice] }) : t("Convert");
+    tab === "shrink" ? t("Make smaller") : choice === "zip" ? t("Pack into ZIP") : choice === "tv" ? t("Prepare for the TV") : choice ? t("Convert to {format}", { format: TARGET_NAMES[choice] }) : t("Convert");
   const finished = jobs.filter((j) => ["done", "failed", "cancelled"].includes(j.state)).length;
 
   const pick = async () => {
@@ -363,7 +428,7 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
             <div className="tsec__head">
               <span className="field__label">{t("Convert to")}</span>
               <span className="spacer" />
-              {choice && choice !== "zip" && LOSSY.includes(choice) && (
+              {choice && choice !== "zip" && (choice === "tv" || LOSSY.includes(choice)) && (
                 <Segmented
                   size="sm"
                   label={t("Quality")}
@@ -394,14 +459,114 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
                       data-tip={off ? t("GIF is for short clips: up to a minute.") : undefined}
                       onClick={() => setChoice(c)}
                     >
-                      <b>{c === "zip" ? "ZIP" : TARGET_NAMES[c]}</b>
-                      <span>{c === "zip" ? t("All files in one") : targetHint(c, fromKind)}</span>
+                      <b>{c === "zip" ? "ZIP" : c === "tv" ? t("For the TV") : TARGET_NAMES[c]}</b>
+                      <span>{c === "zip" ? t("All files in one") : c === "tv" ? t("Plays on older TVs") : targetHint(c, fromKind)}</span>
                     </button>
                   );
                 })}
               </div>
             ) : (
               <p className="t-small text-tertiary">{files.length ? t("These files can’t be converted together. Pick files of one kind.") : t("Pick files to see what they can become.")}</p>
+            )}
+            {choice === "tv" && (
+              <div className="ttv">
+                {audioTracks.length > 0 && (
+                  <div className="ttv__row">
+                    <span>{t("Sound track")}</span>
+                    <Select
+                      label={t("Sound track")}
+                      value={audioAt}
+                      onChange={setAudioPick}
+                      options={[...audioTracks.map((x, i) => ({ value: i, label: trackName(x, i) })), ...(audioTracks.length > 1 && tv.format === "mp4" ? [{ value: -1, label: t("All tracks") }] : [])]}
+                    />
+                  </div>
+                )}
+                <div className="ttv__row">
+                  <span>{t("Sound")}</span>
+                  <Segmented
+                    size="sm"
+                    label={t("Sound")}
+                    value={tv.sound}
+                    onChange={(sound) => setTv({ sound })}
+                    options={[
+                      { value: "mono", label: t("Mono") },
+                      { value: "stereo", label: t("Stereo") },
+                      { value: "keep", label: t("As it is") },
+                    ]}
+                  />
+                </div>
+                <div className="ttv__row">
+                  <span>{t("Picture")}</span>
+                  <Segmented
+                    size="sm"
+                    label={t("Picture")}
+                    value={String(tv.maxHeight)}
+                    onChange={(h) => setTv({ maxHeight: Number(h) })}
+                    options={[
+                      { value: "1080", label: "1080p" },
+                      { value: "720", label: "720p" },
+                      { value: "480", label: "480p" },
+                      { value: "0", label: t("As it is") },
+                    ]}
+                  />
+                </div>
+                {anySubs && (
+                  <div className="ttv__row">
+                    <span>{t("Subtitles")}</span>
+                    <Segmented
+                      size="sm"
+                      label={t("Subtitles")}
+                      value={tvSubs}
+                      onChange={(subtitles) => setTv({ subtitles })}
+                      options={[
+                        { value: "none", label: t("Without") },
+                        { value: "burn", label: t("In the picture") },
+                        ...(textSubs ? [{ value: "file" as const, label: t("Separate file") }] : []),
+                      ]}
+                    />
+                  </div>
+                )}
+                {tvSubs !== "none" && subTracks.length > 1 && (
+                  <div className="ttv__row">
+                    <span>{t("Which subtitles")}</span>
+                    <Select label={t("Which subtitles")} value={subAt} onChange={setSubPick} options={subTracks.map((x, i) => ({ value: i, label: trackName(x, i) }))} />
+                  </div>
+                )}
+                <div className="ttv__row">
+                  <span>{t("File type")}</span>
+                  <Segmented
+                    size="sm"
+                    label={t("File type")}
+                    value={tv.format}
+                    onChange={(format) => {
+                      setTv({ format });
+                      if (format === "avi" && audioPick === -1) setAudioPick(null);
+                    }}
+                    options={[
+                      { value: "mp4", label: "MP4" },
+                      { value: "avi", label: t("AVI (very old TVs)") },
+                    ]}
+                  />
+                </div>
+                <div className="ttv__row">
+                  <span>{t("Save to")}</span>
+                  <Select
+                    label={t("Save to")}
+                    value={tv.dest}
+                    onChange={(dest) => (dest === "folder" ? void pickFolder() : setTv({ dest }))}
+                    options={[
+                      { value: "desktop", label: t("Desktop, folder “{name}”", { name: t("For the TV") }) },
+                      { value: "beside", label: t("Next to the original") },
+                      { value: "folder", label: tv.dest === "folder" && tv.folder ? tv.folder : t("Another folder…") },
+                    ]}
+                  />
+                </div>
+                <p className="t-small text-tertiary">
+                  {encodes === 0 ? t("The picture is copied as it is: fast, nothing is lost.") : t("The picture has to be encoded again, that takes a while.")}
+                  {usable.length > 1 && audioTracks.length > 1 ? ` ${t("In every file Prism looks for the same language and title.")}` : ""}
+                </p>
+                {bigPicture && <p className="t-small text-warning">{t("Older TVs don’t show 4K. Pick 1080p.")}</p>}
+              </div>
             )}
           </section>
         ) : (

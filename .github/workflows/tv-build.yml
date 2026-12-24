@@ -1,0 +1,83 @@
+name: TV build
+
+on:
+  push:
+    branches: [tv]
+
+concurrency:
+  group: tv-build
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: never
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Tests
+        run: |
+          set -o pipefail
+          {
+            cargo test -p prism-video --lib --test tv --test media &&
+            cargo test -p prism-core --lib media &&
+            npm ci --prefix app && npm run typecheck --prefix app &&
+            npm test --prefix app -- src/lib/media.test.ts
+          } 2>&1 | tee test.log
+      - if: always()
+        run: |
+          gh release view tv-logs > /dev/null 2>&1 || gh release create tv-logs --prerelease --title "Build logs" --notes "Logs of the TV build"
+          gh release upload tv-logs test.log --clobber
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Build
+        run: |
+          set -o pipefail
+          {
+            npm ci --prefix app && npm ci --prefix extension &&
+            npm run build --prefix extension &&
+            node scripts/build-sidecar.mjs --target x86_64-pc-windows-msvc &&
+            (cd app && npx tauri build --target x86_64-pc-windows-msvc --no-bundle) &&
+            pwsh -File scripts/make-portable.ps1 -Target x86_64-pc-windows-msvc
+          } 2>&1 | tee windows.log
+      - if: always()
+        run: |
+          gh release view tv-logs > /dev/null 2>&1 || gh release create tv-logs --prerelease --title "Build logs" --notes "Logs of the TV build" || true
+          gh release upload tv-logs windows.log --clobber
+      - name: Release
+        run: |
+          cd packaging/out
+          mv Prism-*-windows-x64-portable.zip Prism-TV-windows-x64-portable.zip
+          sha256sum Prism-TV-windows-x64-portable.zip > SHA256.txt
+          gh release view tv-latest > /dev/null 2>&1 || gh release create tv-latest --prerelease --title "Prism for the TV" --notes "Prism with a mode that prepares videos for older TVs. Unofficial build."
+          gh release upload tv-latest Prism-TV-windows-x64-portable.zip SHA256.txt --clobber

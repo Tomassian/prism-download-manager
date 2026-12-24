@@ -3,7 +3,7 @@
 
 import type { IconName } from "../design/icons/names";
 import { fileExtension, formatBytes, formatClock } from "./format";
-import { t, tk } from "./i18n";
+import { getLanguage, t, tk } from "./i18n";
 
 export type MediaKind = "image" | "audio" | "video" | "other";
 export type MediaTarget = "mp3" | "m4a" | "wav" | "flac" | "ogg" | "jpg" | "png" | "webp" | "mp4" | "webm" | "gif";
@@ -15,12 +15,25 @@ export type MediaProblem =
   | "tooLong"
   | "alreadySmall"
   | "overTarget"
+  | "noTrack"
+  | "noSubtitles"
   | "noSpace"
   | "access"
   | "missing"
   | "encoder"
   | "converter"
   | "failed";
+
+/** A sound or subtitle track inside a video (`prism_video::media::Track`). */
+export interface Track {
+  index: number;
+  codec: string;
+  language?: string | null;
+  title?: string | null;
+  channels?: number | null;
+  /** Subtitles stored as pictures (Blu-ray, DVD). */
+  picture: boolean;
+}
 
 /** One file as the Tools see it (`prism_video::media::MediaInfo`); echo it back to mediaPlan. */
 export interface MediaFile {
@@ -41,6 +54,9 @@ export interface MediaFile {
   hasAlpha: boolean;
   hasCover: boolean;
   pixFmt?: string | null;
+  transfer?: string | null;
+  audioTracks?: Track[];
+  subtitleTracks?: Track[];
   tiled: boolean;
   /** A folder (only for a ZIP). */
   folder?: boolean;
@@ -62,7 +78,7 @@ export interface ShrinkPlan {
   audioKbps?: number | null;
 }
 
-export type MediaOp = { type: "convert"; target: MediaTarget; quality: Quality } | { type: "shrink"; targetBytes: number; label: string } | { type: "zip" };
+export type MediaOp = { type: "convert"; target: MediaTarget; quality: Quality } | { type: "shrink"; targetBytes: number; label: string } | { type: "tv"; options: TvOptions } | { type: "zip" };
 export type JobState = "queued" | "preparing" | "running" | "done" | "failed" | "cancelled";
 
 export interface MediaJob {
@@ -86,7 +102,33 @@ export interface MediaJob {
 export type MediaRequest =
   | { op: "convert"; paths: string[]; target: MediaTarget; quality?: Quality }
   | { op: "shrink"; paths: string[]; targetBytes: number; label: string }
+  | { op: "tv"; paths: string[]; options: TvOptions }
   | { op: "zip"; paths: string[] };
+
+export interface TrackChoice {
+  all: boolean;
+  language?: string | null;
+  title?: string | null;
+  position: number;
+}
+
+export type TvFormat = "mp4" | "avi";
+export type TvSound = "mono" | "stereo" | "keep";
+export type TvSubtitles = "none" | "burn" | "file";
+export type TvDest = { type: "beside" } | { type: "desktop"; folder: string } | { type: "folder"; path: string };
+
+/** A copy for an older TV (`prism_video::media::TvOptions`). */
+export interface TvOptions {
+  format: TvFormat;
+  maxHeight: number | null;
+  audio: TrackChoice;
+  sound: TvSound;
+  subtitles: TvSubtitles;
+  subtitle: TrackChoice;
+  quality: Quality;
+  dest: TvDest;
+  label: string;
+}
 
 export type ToolsTab = "convert" | "shrink";
 export type PresetId = "discord" | "email" | "whatsapp" | "custom";
@@ -215,6 +257,10 @@ export function problemText(p: MediaProblem, ctx?: { size?: number; target?: Med
       return ctx?.size ? t("Already under {size}: nothing to do.", { size: `${Math.round(ctx.size / MB)} MB` }) : t("Already small enough: nothing to do.");
     case "overTarget":
       return t("Couldn’t get it under the size. Try a bigger size.");
+    case "noTrack":
+      return t("The chosen sound track isn’t in this file.");
+    case "noSubtitles":
+      return t("This file has no such subtitles.");
     case "noSpace":
       return t("The disk is full.");
     case "access":
@@ -263,6 +309,41 @@ export function planWarning(f: MediaFile, p: ShrinkPlan, targetBytes: number): s
   if (f.kind === "video") return t("{duration} of video is a lot for {size}: expect a blurry picture.", { duration, size });
   if (f.kind === "audio") return t("{duration} is a lot for {size}: the sound will be thin.", { duration, size });
   return t("The picture gets quite small.");
+}
+
+/** "Russian · Dub · 5.1" */
+export function trackName(track: Track, position: number): string {
+  const parts = [`${position + 1}`];
+  if (track.language) {
+    let name = track.language.toUpperCase();
+    try {
+      name = new Intl.DisplayNames([getLanguage()], { type: "language" }).of(track.language) ?? name;
+    } catch {
+      /* not a code the browser knows */
+    }
+    parts.push(name.charAt(0).toUpperCase() + name.slice(1));
+  }
+  if (track.title) parts.push(track.title);
+  if (track.channels) parts.push(track.channels === 8 ? "7.1" : track.channels === 6 ? "5.1" : track.channels === 1 ? t("Mono") : track.channels === 2 ? t("Stereo") : String(track.channels));
+  if (track.picture) parts.push(t("as pictures"));
+  return parts.join(" · ");
+}
+
+/** The Russian track, else the first (what the TV copy starts with). */
+export const defaultTrack = (tracks: Track[]) => Math.max(0, tracks.findIndex((x) => /^ru/i.test(x.language ?? "")));
+
+/** A track of one file, in words that find it in the others too. */
+export function trackChoice(tracks: Track[], position: number): TrackChoice {
+  const track = tracks[position];
+  return { all: position < 0, language: track?.language ?? null, title: track?.title ?? null, position: Math.max(0, position) };
+}
+
+/** Mirrors `copies_video` in prism_video::media::tv: the picture has to be encoded again. */
+export function tvEncodes(f: MediaFile, o: { format: TvFormat; maxHeight: number | null; subtitles: TvSubtitles }): boolean {
+  if (o.subtitles === "burn" || f.transfer === "smpte2084" || f.transfer === "arib-std-b67") return true;
+  if (o.maxHeight && ((f.height ?? 0) > o.maxHeight || (f.width ?? 0) > Math.ceil((o.maxHeight * 16) / 9))) return true;
+  if (o.format === "avi") return f.videoCodec !== "mpeg4" || f.ext !== "avi";
+  return f.videoCodec !== "h264" || (!!f.pixFmt && f.pixFmt !== "yuv420p" && f.pixFmt !== "yuvj420p");
 }
 
 /** "412 MB → 19.2 MB" */

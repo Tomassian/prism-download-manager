@@ -15,7 +15,7 @@ use anyhow::{Result, anyhow};
 use parking_lot::Mutex;
 use prism_video::media::{self, MediaProgress, shrink};
 pub use prism_video::media::{
-    MediaInfo, MediaKind, MediaProblem, Quality, ShrinkPlan, Target, Verdict,
+    MediaInfo, MediaKind, MediaProblem, Quality, ShrinkPlan, Target, TvDest, TvOptions, Verdict,
 };
 use prism_video::{CancellationToken, VideoError};
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,11 @@ pub enum MediaRequest {
         /// Goes into the result's name: `clip (Discord).mp4`.
         label: String,
     },
+    /// A copy an older TV plays.
+    Tv {
+        paths: Vec<PathBuf>,
+        options: TvOptions,
+    },
     Zip {
         paths: Vec<PathBuf>,
     },
@@ -57,6 +62,7 @@ pub enum MediaRequest {
 pub enum MediaOp {
     Convert { target: Target, quality: Quality },
     Shrink { target_bytes: u64, label: String },
+    Tv { options: TvOptions },
     Zip,
 }
 
@@ -240,6 +246,10 @@ impl Core {
                     },
                 )
             }
+            MediaRequest::Tv { paths, options } => (
+                paths.into_iter().map(|p| vec![p]).collect(),
+                MediaOp::Tv { options },
+            ),
             MediaRequest::Zip { paths } => (vec![paths], MediaOp::Zip),
         };
         if paths.iter().all(|p| p.is_empty()) {
@@ -437,6 +447,30 @@ impl Core {
                 }
                 media::output_path(&input, &plan.ext, Some(label))
             }
+            MediaOp::Tv { options } => {
+                if info.kind != MediaKind::Video {
+                    return Err(VideoError::Media(MediaProblem::Unreadable));
+                }
+                let folder = match &options.dest {
+                    TvDest::Beside => None,
+                    TvDest::Desktop { folder } => Some(
+                        dirs::desktop_dir()
+                            .unwrap_or_else(crate::paths::default_download_dir)
+                            .join(folder),
+                    ),
+                    TvDest::Folder { path } => Some(path.clone()),
+                };
+                match folder {
+                    None => {
+                        media::output_path(&input, options.format.ext(), Some(&options.label))
+                    }
+                    Some(dir) => {
+                        tokio::fs::create_dir_all(&dir).await?;
+                        let name = media::output_path(&input, options.format.ext(), None);
+                        dir.join(media::file_name(&name))
+                    }
+                }
+            }
             MediaOp::Zip => unreachable!("ZIPs don't run ffmpeg"),
         };
         let out = self.reserve_output(wanted);
@@ -462,6 +496,15 @@ impl Core {
                 .media_shrink(&info, *target_bytes, &out, &progress, cancel)
                 .await
                 .map(|o| (o.path, o.size)),
+            MediaOp::Tv { options } => self
+                .0
+                .video
+                .media_tv(&info, options, &out, &progress, cancel)
+                .await
+                .map(|p| {
+                    let size = file_size(&p);
+                    (p, size)
+                }),
             MediaOp::Zip => unreachable!(),
         };
         if res.is_err() {

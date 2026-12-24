@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::convert::targets_for;
-use super::{MediaInfo, MediaKind, MediaProblem, extension, file_name, kind_by_name};
+use super::{MediaInfo, MediaKind, MediaProblem, Track, extension, file_name, kind_by_name};
 use crate::error::{Result, VideoError};
 use crate::process;
 use crate::tools::Tool;
@@ -153,6 +153,34 @@ pub fn pix_fmt_has_alpha(p: &str) -> bool {
         || p == "pal8"
 }
 
+const PICTURE_SUBTITLES: &[&str] = &["hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"];
+
+/// The sound or subtitle tracks, in the file's order.
+fn tracks(streams: &[&Value], kind: &str) -> Vec<Track> {
+    let tag = |s: &Value, key: &str| {
+        s.get("tags")
+            .and_then(|t| text(t, key))
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    streams
+        .iter()
+        .filter(|s| text(s, "codec_type") == Some(kind))
+        .filter_map(|s| {
+            let codec = text(s, "codec_name")?.to_string();
+            Some(Track {
+                index: field(s, "index")? as u32,
+                language: tag(s, "language").filter(|l| l != "und"),
+                title: tag(s, "title"),
+                channels: field(s, "channels").map(|c| c as u32),
+                picture: PICTURE_SUBTITLES.contains(&codec.as_str()),
+                codec,
+            })
+        })
+        .collect()
+}
+
 const STILL_CODECS: &[&str] = &["mjpeg", "png", "bmp", "gif", "webp", "tiff", "jpegxl"];
 
 /// Turn ffprobe's JSON into a [`MediaInfo`]. `exif_orientation` is a JPEG's EXIF orientation
@@ -263,6 +291,12 @@ pub fn parse(path: &Path, size: u64, v: &Value, exif_orientation: Option<u16>) -
         info.video_codec = main_video
             .and_then(|s| text(s, "codec_name"))
             .map(str::to_string);
+        info.video_index = main_video.and_then(|s| field(s, "index")).map(|i| i as u32);
+        info.transfer = main_video
+            .and_then(|s| text(s, "color_transfer"))
+            .map(str::to_string);
+        info.audio_tracks = tracks(&streams, "audio");
+        info.subtitle_tracks = tracks(&streams, "subtitle");
     }
     if let Some(a) = audio {
         info.has_audio = true;

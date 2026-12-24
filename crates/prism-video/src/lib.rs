@@ -644,6 +644,19 @@ impl VideoService {
         media::convert::convert(&ffmpeg, info, target, quality, out, progress, cancel).await
     }
 
+    /// The TV's copy of the video `info`, written to `out` (or the next free name next to it).
+    pub async fn media_tv(
+        &self,
+        info: &media::MediaInfo,
+        options: &media::TvOptions,
+        out: &Path,
+        progress: media::ProgressFn<'_>,
+        cancel: &CancellationToken,
+    ) -> Result<PathBuf> {
+        let ffmpeg = self.require(Tool::Ffmpeg)?;
+        media::tv::prepare(&ffmpeg, info, options, out, progress, cancel).await
+    }
+
     /// Make `info` smaller than `target` bytes, written to `out` (extension from the plan).
     pub async fn media_shrink(
         &self,

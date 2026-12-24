@@ -338,6 +338,12 @@
 .tchoice--custom { display: flex; align-items: center; gap: 8px; padding-block: 0; padding-inline: 0 8px; }
 .tchoice--custom > button { display: grid; gap: 1px; padding-block: 7px; padding-inline: 12px 4px; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 .tchoice--custom .input { height: 28px; }
+.ttv { display: grid; gap: 7px; padding: 10px 12px; border-radius: 12px; box-shadow: inset 0 0 0 1px var(--border-subtle); }
+.ttv__row { display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 12.5px; color: var(--text-secondary); }
+.ttv__row > :last-child { justify-self: start; max-width: 100%; }
+.ttv__row .select { height: 28px; }
+.ttv > p { margin: 0; }
+.ttv > p.text-warning { color: var(--warning); }
 
 /* Jobs, newest first. */
 .tjobs { display: grid; gap: 6px; flex: none; margin-top: auto; }

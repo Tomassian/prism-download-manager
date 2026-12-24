@@ -625,7 +625,7 @@ function runDemoJob(j: MediaJob, estimate: number) {
       return;
     }
     if (j.state === "preparing") {
-      const ext = j.op.type === "convert" ? j.op.target : j.op.type === "zip" ? "zip" : toolExt(j.inputs[0]);
+      const ext = j.op.type === "convert" ? j.op.target : j.op.type === "zip" ? "zip" : j.op.type === "tv" ? j.op.options.format : toolExt(j.inputs[0]);
       const stem = toolName(j.inputs[0]).replace(/\.[^.]+$/, "");
       const dir = j.inputs[0].slice(0, j.inputs[0].length - toolName(j.inputs[0]).length);
       const label = j.op.type === "shrink" ? ` (${j.op.label})` : "";
@@ -854,9 +854,9 @@ const commands: Record<string, (args: Record<string, unknown>) => unknown> = {
     return groups.map((inputs, k) => {
       const files = inputs.map(demoMediaFile);
       const before = files.reduce((s, f) => s + f.size, 0);
-      const op: MediaJob["op"] = r.op === "convert" ? { type: "convert", target: r.target, quality: r.quality ?? "standard" } : r.op === "shrink" ? { type: "shrink", targetBytes: r.targetBytes, label: r.label } : { type: "zip" };
+      const op: MediaJob["op"] = r.op === "convert" ? { type: "convert", target: r.target, quality: r.quality ?? "standard" } : r.op === "shrink" ? { type: "shrink", targetBytes: r.targetBytes, label: r.label } : r.op === "tv" ? { type: "tv", options: r.options } : { type: "zip" };
       const job: MediaJob = { id: `mj-${Date.now()}-${k}`, op, inputs, name: r.op === "zip" ? `${toolName(inputs[0]).replace(/\.[^.]+$/, "")}.zip` : toolName(inputs[0]), state: "queued", progress: null, retrying: false, before, createdAt: Date.now() + k };
-      const estimate = r.op === "shrink" ? (demoPlan(files[0], r.targetBytes).estSize ?? r.targetBytes * 0.9) : r.op === "zip" ? before * 0.97 : before * (CONVERT_RATIO[r.target] ?? 0.5);
+      const estimate = r.op === "shrink" ? (demoPlan(files[0], r.targetBytes).estSize ?? r.targetBytes * 0.9) : r.op === "zip" ? before * 0.97 : r.op === "tv" ? before * 0.9 : before * (CONVERT_RATIO[r.target] ?? 0.5);
       mediaJobs.push(job);
       emitJob(job);
       runDemoJob(job, estimate);

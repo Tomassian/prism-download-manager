@@ -14,6 +14,7 @@ pub mod convert;
 pub mod pack;
 pub mod probe;
 pub mod shrink;
+pub mod tv;
 
 use std::path::{Path, PathBuf};
 
@@ -28,6 +29,7 @@ use crate::tools::Tool;
 
 pub use convert::{Quality, Target};
 pub use shrink::{Grade, ShrinkOutcome, ShrinkPlan, Verdict};
+pub use tv::{TvDest, TvOptions};
 
 /// The encoders of an ffmpeg build (`ffmpeg -encoders`), asked once per ffmpeg. `None` when it
 /// can't be asked.
@@ -113,6 +115,10 @@ pub enum MediaProblem {
     Missing,
     /// This ffmpeg can't write the format (an encoder missing from the build).
     Encoder,
+    /// The wanted sound track isn't in this file.
+    NoTrack,
+    /// The wanted subtitles aren't in this file (or can't become text).
+    NoSubtitles,
     /// ffmpeg isn't available and couldn't be downloaded.
     Converter,
     Failed,
@@ -173,6 +179,21 @@ impl MediaProblem {
     }
 }
 
+/// A sound or subtitle track inside a video.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Track {
+    /// The stream's number in the file (ffmpeg's `0:index`).
+    pub index: u32,
+    pub codec: String,
+    /// As the file says (`rus`, `eng`); none when it's unknown.
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub channels: Option<u32>,
+    /// Subtitles stored as pictures (Blu-ray, DVD).
+    pub picture: bool,
+}
+
 /// One file as the tools see it. Sizes are the displayed ones (a phone's portrait video or
 /// photo is taller than wide).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -201,6 +222,12 @@ pub struct MediaInfo {
     /// An audio file with cover art.
     pub has_cover: bool,
     pub pix_fmt: Option<String>,
+    /// How brightness is stored (`smpte2084` and `arib-std-b67` are HDR).
+    pub transfer: Option<String>,
+    /// The picture's stream number in a video.
+    pub video_index: Option<u32>,
+    pub audio_tracks: Vec<Track>,
+    pub subtitle_tracks: Vec<Track>,
     /// A HEIC/AVIF photo stored as a grid of tiles: ffmpeg joins them in its own filter graph,
     /// so the picture is decoded on its own first ([`decode_tiles`]) before anything else.
     pub tiled: bool,
