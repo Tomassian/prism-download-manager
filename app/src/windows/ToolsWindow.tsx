@@ -128,6 +128,7 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
   const [busy, setBusy] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   const known = useRef<Set<string>>(new Set());
+  const jobsBox = useRef<HTMLElement>(null);
 
   const add = useCallback(async (paths: string[], replace = false) => {
     if (replace) known.current = new Set();
@@ -292,11 +293,13 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
           ? { op: "zip", paths: files.map((f) => f.path) }
           : choice === "tv"
             ? { op: "tv", paths: usable.map((f) => f.path), options: tvOptions() }
-          : choice
-            ? { op: "convert", paths: usable.map((f) => f.path), target: choice, quality }
-            : null;
+            : choice
+              ? { op: "convert", paths: usable.map((f) => f.path), target: choice, quality }
+              : null;
     if (request) await attempt(api.mediaStart(request), t("Could not start"));
     setBusy(false);
+    // The TV settings push the progress below the window's edge.
+    if (choice === "tv") setTimeout(() => jobsBox.current?.scrollIntoView({ behavior: "smooth", block: "end" }), 200);
   };
 
   const startLabel =
@@ -625,7 +628,7 @@ export default function ToolsWindow({ request }: { request: ToolsRequest }) {
         )}
 
         {jobs.length > 0 && (
-          <section className="tjobs" aria-label={t("Recent")}>
+          <section className="tjobs" ref={jobsBox} aria-label={t("Recent")}>
             <div className="tsec__head">
               <span className="field__label">{t("Recent")}</span>
               <span className="spacer" />
