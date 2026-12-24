@@ -1,6 +1,6 @@
 // Drives the built Windows app through the "For the TV" mode (TV build workflow only).
 //   node scripts/tv-check.mjs <prism.exe> <dataDir> <outDir> <film.mkv> [more videos]
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,14 +11,21 @@ const [exe, dataDir, outDir, ...films] = process.argv.slice(2);
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const app = spawn(exe, [], {
+  cwd: dirname(exe),
   stdio: "ignore",
   env: { ...process.env, PRISM_DATA_DIR: dataDir, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9333" },
 });
 let failed = false;
+app.on("error", (e) => console.log("spawn error", e));
+app.on("exit", (code, signal) => console.log("app exit", code, signal));
 try {
   let browser;
   for (let i = 0; i < 80 && !browser; i++) browser = await chromium.connectOverCDP("http://127.0.0.1:9333").catch(() => wait(500));
-  if (!browser) throw new Error("no DevTools endpoint");
+  if (!browser) {
+    const ps = "Get-CimInstance Win32_Process | ? { $_.Name -match 'prism|msedgewebview2' } | % { $_.Name + ' ' + $_.CommandLine }; Get-NetTCPConnection -State Listen | ? LocalPort -eq 9333; Add-Type -A System.Windows.Forms,System.Drawing; $b=New-Object Drawing.Bitmap 1024,768; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('" + join(outDir, "desktop.png") + "')";
+    console.log(execFileSync("powershell", ["-NoProfile", "-Command", ps], { encoding: "utf8" }).slice(0, 6000));
+    throw new Error("no DevTools endpoint");
+  }
   const find = async (test, what) => {
     for (let i = 0; i < 80; i++) {
       const p = browser.contexts().flatMap((c) => c.pages()).find((pg) => test(pg.url()));
